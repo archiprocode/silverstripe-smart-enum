@@ -169,6 +169,42 @@ class DBSmartEnum extends DBEnum
     }
 
     /**
+     * Enforce enum membership on every INSERT/UPDATE. DataObject::write() reloads the field via
+     * setValue() with $markChanged = false, which skips validation so stored legacy values stay readable;
+     * this is the only check guaranteed to run before the value reaches the column.
+     *
+     * @param mixed $value
+     * @return mixed
+     *
+     * @throws \InvalidArgumentException When $value is not a BackedEnum case or backing scalar on the enum.
+     */
+    public function prepValueForDB($value)
+    {
+        if ($value === null || $value === '') {
+            return parent::prepValueForDB($value);
+        }
+
+        return parent::prepValueForDB($this->normaliseBackingValue($value, true));
+    }
+
+    /**
+     * DBString::exists() treats falsy scalars such as int 0 as empty, which would skip
+     * {@see prepValueForDB()} and write the column's empty value unchecked.
+     *
+     * @param array<string, mixed> $manipulation
+     * @return void
+     */
+    public function writeToManipulation(&$manipulation)
+    {
+        if ($this->value === null || $this->value === '') {
+            parent::writeToManipulation($manipulation);
+            return;
+        }
+
+        $manipulation['fields'][$this->name] = $this->prepValueForDB($this->value);
+    }
+
+    /**
      * @return void
      */
     public function requireField()
