@@ -138,7 +138,7 @@ $injector->setConfigLocator(new SmartEnumServiceConfigurationLocator(
 ));
 ```
 
-Copy [`docs/enum-class-field-spec.bootstrap.php`](docs/enum-class-field-spec.bootstrap.php) into your app (for example `app/_config/smart-enum-enum-class.php`). Do not add that file under this module’s `_config/` directory.
+Copy the code from [`docs/enum-class-field-spec.bootstrap.php`](docs/enum-class-field-spec.bootstrap.php) into your app's `_config.php` (usually `app/_config.php`). That is the only PHP file Silverstripe loads from a module at startup: it reads just the YAML files in `_config/`.
 
 ### Behaviour and limitations
 
