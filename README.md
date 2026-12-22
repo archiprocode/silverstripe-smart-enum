@@ -81,6 +81,21 @@ The default must match a case on the enum. Invalid scalars and enum cases from a
 
 Unlike core `DBEnum`, integer defaults are **not** treated as list indices. Pass the actual backing value (or an enum case), not a positional index.
 
+## Zero, blank and invalid values on int-backed enums
+
+A case backed by `0` is stored as `0`, and is kept apart from "no value". This is the same on `ENUM` and `INT` columns:
+
+| Value set on the field | Stored |
+|------------------------|--------|
+| A case, or its backing value as an integer or a plain string (`0`, `'0'`, `3`, `'3'`) | The backing value |
+| Nothing, on a new record | The field's default, or `NULL` when it has none |
+| `null` or `''`, such as a blank form field | `NULL`, even when the field has a default |
+| Anything else (`'abc'`, `'2junk'`, `'1.0'`, `'03'`, `' 3'`, `false`) | Nothing: it throws `InvalidArgumentException` |
+
+A form submission or a [typed accessor](#typed-accessors-optional) throws as soon as the value is set. A value assigned directly to a `DataObject` without the typed accessors is checked when the record is written, and only for being an integer: `$record->Priority = 99` is not rejected when the enum has no such case.
+
+Assigning an enum case, as in `$record->Priority = Priority::High`, needs the typed accessors. Without them, assign the backing value.
+
 ## Optional: enum class in `$db` (advanced)
 
 By default this module only registers the `SmartEnum` Injector alias (see above). That is the **recommended** approach.
@@ -123,13 +138,13 @@ $injector->setConfigLocator(new SmartEnumServiceConfigurationLocator(
 ));
 ```
 
-Copy [`docs/enum-class-field-spec.bootstrap.php`](docs/enum-class-field-spec.bootstrap.php) into your app (for example `app/_config/smart-enum-enum-class.php`). Do not add that file under this module’s `_config/` directory.
+Copy the code from [`docs/enum-class-field-spec.bootstrap.php`](docs/enum-class-field-spec.bootstrap.php) into your app's `_config.php` (usually `app/_config.php`). That is the only PHP file Silverstripe loads from a module at startup: it reads just the YAML files in `_config/`.
 
 ### Behaviour and limitations
 
 - Explicit `SmartEnum("...")` specs and YAML Injector bindings still take precedence.
 - Defaults must be explicit in the field spec (`Status::class . '("PENDING")'`) or applied via the DataObject `$defaults` array at the ORM layer. This mode does **not** read `$defaults` when building the database column default.
-- Per-field `use_native_db_enum` / `varchar_length` options are not available via enum-class syntax; use `SmartEnum("...", default, [options])` for those.
+- Per-field `use_native_db_enum` / `varchar_length` options are not available via enum-class syntax; use `SmartEnum("...", default, array(...))` for those.
 - Install once at bootstrap. `install()` is safe to call repeatedly; it does not double-wrap.
 - If multiple decorators are used, install SmartEnum as the **outermost** layer so it runs before inner locators.
 
@@ -147,9 +162,13 @@ Use `use_native_db_enum: true` for smaller schemas with values enforced by the d
 Per-field override in the field spec options (4th argument):
 
 ```php
-'Status' => 'SmartEnum("My\\\\Namespace\\\\Status", "PENDING", ["use_native_db_enum" => false, "varchar_length" => 64])',
-'Priority' => 'SmartEnum("My\\\\Namespace\\\\Priority", 1, ["use_native_db_enum" => false])',
+'Status' => 'SmartEnum("My\\\\Namespace\\\\Status", "PENDING", array("use_native_db_enum" => false, "varchar_length" => 64))',
+'Priority' => 'SmartEnum("My\\\\Namespace\\\\Priority", 1, array("use_native_db_enum" => false))',
 ```
+
+Write the options as `array(...)`, not `[...]`. Silverstripe cuts a field spec at its first `[` when it builds the schema, so options in short array syntax are dropped there and the column is created as an `ENUM`. Changing an existing spec from `[...]` to `array(...)` therefore changes the column type on the next `dev/build`: see [Migrating database ENUM → scalar columns on production](#migrating-database-enum--scalar-columns-on-production).
+
+`INT` columns are nullable, so that "no value" is not stored as `0`. Earlier versions created them as `NOT NULL`. The next `dev/build` makes those nullable, which rebuilds the table, so plan for it on a large one. A `0` that an earlier version stored for "no value" cannot be told apart from a real `0` and is left as it is.
 
 For string-backed enums with `use_native_db_enum: false`, `varchar_length` is optional; when omitted, the length is `max(50, longest backing value length)` capped at 255.
 
@@ -224,6 +243,19 @@ No extra configuration is required. `scaffoldFormField()` returns a `DropdownFie
 ## Migrating database ENUM → scalar columns on production
 
 Flipping `use_native_db_enum` from `true` to `false` on a live, large table is an operational task. `dev/build` may issue `ALTER TABLE` statements that lock or rebuild the table for a long time. Plan a manual migration and maintenance window; do not rely on a casual `dev/build` on production for column-type changes.
+
+### Int-backed enums: go through a text column
+
+MySQL and MariaDB convert `ENUM` to `INT` by member position, not by value: with `enum('0','1','3')`, the stored values 0, 1 and 3 become 1, 2 and 3. MariaDB does the same from `INT` to `ENUM`. `dev/build` stops with an error, before it changes any column, when it finds an int-backed enum that would be converted this way.
+
+Convert each such column by hand first. Do the same for its `_Live` and `_Versions` tables when the record is versioned:
+
+```sql
+ALTER TABLE `MyRecord` MODIFY `Priority` VARCHAR(50) NULL;
+UPDATE `MyRecord` SET `Priority` = NULL WHERE `Priority` = '';
+```
+
+Then deploy the new column setting and run `dev/build`, which changes the text column to the type you want. Do not run it in between with the old setting, which would turn the column back. The `UPDATE` matters for `INT`: a blank would become `0`, or fail the build in strict SQL mode.
 
 ## Running tests
 

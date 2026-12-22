@@ -3,8 +3,8 @@
 /**
  * Opt-in bootstrap: enable backed enum FQCNs in DataObject `$db` arrays.
  *
- * Copy to your application (for example `app/_config/smart-enum-enum-class.php`).
- * Do not place this file under this module's `_config/` directory.
+ * Copy this code into your application's `_config.php` (usually `app/_config.php`). Silverstripe does not load PHP
+ * files from the `_config/` directory.
  */
 
 use ArchiPro\Silverstripe\SmartEnum\SmartEnumServiceConfigurationLocator;

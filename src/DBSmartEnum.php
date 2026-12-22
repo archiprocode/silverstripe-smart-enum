@@ -169,10 +169,39 @@ class DBSmartEnum extends DBEnum
     }
 
     /**
+     * Writes an int-backed value as null or an integer, and rejects anything else.
+     *
+     * {@see \SilverStripe\ORM\FieldType\DBString::exists()} treats 0 as empty and would write a zero case as null.
+     * This is also the only check on a value set directly on a record, because {@see DataObject::dbObject()} loads it
+     * with $markChanged false.
+     *
+     * @param array<string, mixed> $manipulation
+     * @return void
+     *
+     * @throws \InvalidArgumentException When an int-backed field holds a value that is not an integer.
+     */
+    public function writeToManipulation(&$manipulation)
+    {
+        if ($this->backingType !== 'int') {
+            parent::writeToManipulation($manipulation);
+            return;
+        }
+
+        // Sent as a string because an ENUM column reads an integer as a member position, not as a label.
+        $manipulation['fields'][$this->name] = $this->isNoValue($this->value)
+            ? $this->nullValue()
+            : (string) $this->coerceScalarForBackingType($this->value);
+    }
+
+    /**
      * @return void
      */
     public function requireField()
     {
+        if ($this->backingType === 'int') {
+            $this->assertNotConvertedByPosition();
+        }
+
         match ($this->getColumnType()) {
             'enum' => parent::requireField(),
             'int' => $this->requireIntField(),
@@ -196,24 +225,54 @@ class DBSmartEnum extends DBEnum
     }
 
     /**
+     * Requires a nullable INT column, so that "no value" stays distinct from a zero case.
+     *
      * @return void
      */
     private function requireIntField(): void
     {
-        $default = $this->getDefault();
+        // The schema manager always adds "not null". The rest of its spec is kept because MariaDB and older MySQL
+        // versions report a display width, and a spec without it would alter the column on every build.
+        $notNullSpec = DB::get_schema()->int(['default' => $this->getDefault()]);
 
-        $parts = [
-            'datatype' => 'int',
-            'precision' => 11,
-            'null' => 'not null',
-            'default' => $default !== null ? (int) $default : null,
-            'arrayValue' => $this->arrayValue,
-        ];
+        DB::require_field($this->getTable(), $this->getName(), str_replace(' not null', '', $notNullSpec));
+    }
 
-        DB::require_field($this->getTable(), $this->getName(), [
-            'type' => 'int',
-            'parts' => $parts,
-        ]);
+    /**
+     * Stops the schema build before it can convert an int-backed column by ENUM member position instead of by value.
+     * For enum('0','1','3'), that turns a stored 0, 1 and 3 into 1, 2 and 3 on the way to INT.
+     *
+     * Column changes only run once every table has been checked, so throwing here leaves them all undone.
+     *
+     * @throws \RuntimeException When the build would convert the column by position.
+     */
+    private function assertNotConvertedByPosition(): void
+    {
+        $schema = DB::get_schema();
+        $table = $this->getTable();
+        $name = $this->getName();
+        $currentSpec = $schema->hasTable($table) ? ($schema->fieldList($table)[$name] ?? null) : null;
+
+        if (!is_string($currentSpec)) {
+            return;
+        }
+
+        // MySQL converts INT to ENUM by value, so only MariaDB needs stopping in that direction.
+        $isConvertedByPosition = $this->useNativeDbEnum
+            ? preg_match('/^\w*int\b/', $currentSpec) && str_contains(DB::get_conn()->getVersion(), 'MariaDB')
+            : str_starts_with($currentSpec, 'enum(');
+
+        if ($isConvertedByPosition) {
+            throw new \RuntimeException(sprintf(
+                'DBSmartEnum: %s.%s cannot change from "%s" to %s, because the database would convert it by ENUM '
+                . 'member position instead of by value and change what is stored. Convert the column through a text '
+                . 'column first, as the module README describes.',
+                $table,
+                $name,
+                $currentSpec,
+                strtoupper($this->getColumnType())
+            ));
+        }
     }
 
     /**
@@ -265,7 +324,7 @@ class DBSmartEnum extends DBEnum
      */
     private function normaliseBackingValue(mixed $value, bool $allowNull, ?array $values = null): int|string|null
     {
-        if ($value === null) {
+        if ($this->isNoValue($value)) {
             if ($allowNull) {
                 return null;
             }
@@ -310,13 +369,33 @@ class DBSmartEnum extends DBEnum
         return $scalar;
     }
 
-    private function coerceScalarForBackingType(int|string $value): int|string
+    /**
+     * Whether a value means "nothing chosen". A blank string is a value of its own on a string-backed enum.
+     */
+    private function isNoValue(mixed $value): bool
     {
-        if ($this->backingType === 'int') {
-            return is_int($value) ? $value : (int) $value;
+        return $value === null || ($value === '' && $this->backingType === 'int');
+    }
+
+    /**
+     * @throws \InvalidArgumentException When the enum is int-backed and $value is not an integer in its plain form.
+     */
+    private function coerceScalarForBackingType(mixed $value): int|string
+    {
+        if ($this->backingType !== 'int') {
+            return $value;
         }
 
-        return $value;
+        // A cast turns "abc" into 0 and "2junk" into 2, so only a string that survives the round trip is accepted.
+        if (is_int($value) || (is_string($value) && (string) (int) $value === $value)) {
+            return (int) $value;
+        }
+
+        throw new \InvalidArgumentException(sprintf(
+            'DBSmartEnum: value for "%s" must be an integer; %s given.',
+            $this->enumClass,
+            is_string($value) ? '"' . $value . '"' : get_debug_type($value)
+        ));
     }
 
     /**
