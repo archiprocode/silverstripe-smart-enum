@@ -81,6 +81,21 @@ The default must match a case on the enum. Invalid scalars and enum cases from a
 
 Unlike core `DBEnum`, integer defaults are **not** treated as list indices. Pass the actual backing value (or an enum case), not a positional index.
 
+## Zero, blank and invalid values on int-backed enums
+
+A case backed by `0` is stored as `0`, and is kept apart from "no value". This is the same on `ENUM` and `INT` columns:
+
+| Value set on the field | Stored |
+|------------------------|--------|
+| A case, or its backing value as an integer or a plain string (`0`, `'0'`, `3`, `'3'`) | The backing value |
+| Nothing, on a new record | The field's default, or `NULL` when it has none |
+| `null` or `''`, such as a blank form field | `NULL`, even when the field has a default |
+| Anything else (`'abc'`, `'2junk'`, `'1.0'`, `'03'`, `' 3'`, `false`) | Nothing: it throws `InvalidArgumentException` |
+
+A form submission or a [typed accessor](#typed-accessors-optional) throws as soon as the value is set. A value assigned directly to a `DataObject` without the typed accessors is checked when the record is written, and only for being an integer: `$record->Priority = 99` is not rejected when the enum has no such case.
+
+Assigning an enum case, as in `$record->Priority = Priority::High`, needs the typed accessors. Without them, assign the backing value.
+
 ## Optional: enum class in `$db` (advanced)
 
 By default this module only registers the `SmartEnum` Injector alias (see above). That is the **recommended** approach.
@@ -150,6 +165,8 @@ Per-field override in the field spec options (4th argument):
 'Status' => 'SmartEnum("My\\\\Namespace\\\\Status", "PENDING", ["use_native_db_enum" => false, "varchar_length" => 64])',
 'Priority' => 'SmartEnum("My\\\\Namespace\\\\Priority", 1, ["use_native_db_enum" => false])',
 ```
+
+`INT` columns are nullable, so that "no value" is not stored as `0`. Earlier versions created them as `NOT NULL`. The next `dev/build` makes those nullable, which rebuilds the table, so plan for it on a large one. A `0` that an earlier version stored for "no value" cannot be told apart from a real `0` and is left as it is.
 
 For string-backed enums with `use_native_db_enum: false`, `varchar_length` is optional; when omitted, the length is `max(50, longest backing value length)` capped at 255.
 

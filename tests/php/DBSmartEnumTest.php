@@ -4,6 +4,7 @@ namespace ArchiPro\Silverstripe\SmartEnum\Tests;
 
 use ArchiPro\Silverstripe\SmartEnum\DBSmartEnum;
 use ArchiPro\Silverstripe\SmartEnum\Tests\Fixtures\TestColor;
+use ArchiPro\Silverstripe\SmartEnum\Tests\Fixtures\TestLevel;
 use ArchiPro\Silverstripe\SmartEnum\Tests\Fixtures\TestPriority;
 use ArchiPro\Silverstripe\SmartEnum\Tests\Fixtures\TestSize;
 use ArchiPro\Silverstripe\SmartEnum\Tests\Fixtures\UnitOnlyEnum;
@@ -234,6 +235,38 @@ class DBSmartEnumTest extends SapphireTest
         $this->expectExceptionMessage('does not match any case');
 
         new DBSmartEnum('Priority', TestPriority::class, 2);
+    }
+
+    public function testIntBackedEnumRejectsNonIntegerDefault(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('must be an integer; "abc" given');
+
+        new DBSmartEnum('Level', TestLevel::class, 'abc');
+    }
+
+    public function testIntBackedEnumTreatsBlankDefaultAsNone(): void
+    {
+        $dbField = new DBSmartEnum('Level', TestLevel::class, '');
+
+        $this->assertNull($dbField->getDefault(), 'A blank default is not the zero case');
+    }
+
+    public function testIntBackedEnumAcceptsZeroCaseAsDefault(): void
+    {
+        $dbField = new DBSmartEnum('Level', TestLevel::class, TestLevel::None);
+
+        $this->assertSame(0, $dbField->getDefault());
+    }
+
+    public function testStringBackedEnumStillRejectsBlank(): void
+    {
+        $dbField = new DBSmartEnum('Color', TestColor::class);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('does not match any case');
+
+        $dbField->setValue('');
     }
 
     public function testIntBackedEnumValuesForCmsDropdown(): void
