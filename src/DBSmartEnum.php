@@ -198,6 +198,10 @@ class DBSmartEnum extends DBEnum
      */
     public function requireField()
     {
+        if ($this->backingType === 'int') {
+            $this->assertNotConvertedByPosition();
+        }
+
         match ($this->getColumnType()) {
             'enum' => parent::requireField(),
             'int' => $this->requireIntField(),
@@ -232,6 +236,43 @@ class DBSmartEnum extends DBEnum
         $notNullSpec = DB::get_schema()->int(['default' => $this->getDefault()]);
 
         DB::require_field($this->getTable(), $this->getName(), str_replace(' not null', '', $notNullSpec));
+    }
+
+    /**
+     * Stops the schema build before it can convert an int-backed column by ENUM member position instead of by value.
+     * For enum('0','1','3'), that turns a stored 0, 1 and 3 into 1, 2 and 3 on the way to INT.
+     *
+     * Column changes only run once every table has been checked, so throwing here leaves them all undone.
+     *
+     * @throws \RuntimeException When the build would convert the column by position.
+     */
+    private function assertNotConvertedByPosition(): void
+    {
+        $schema = DB::get_schema();
+        $table = $this->getTable();
+        $name = $this->getName();
+        $currentSpec = $schema->hasTable($table) ? ($schema->fieldList($table)[$name] ?? null) : null;
+
+        if (!is_string($currentSpec)) {
+            return;
+        }
+
+        // MySQL converts INT to ENUM by value, so only MariaDB needs stopping in that direction.
+        $isConvertedByPosition = $this->useNativeDbEnum
+            ? preg_match('/^\w*int\b/', $currentSpec) && str_contains(DB::get_conn()->getVersion(), 'MariaDB')
+            : str_starts_with($currentSpec, 'enum(');
+
+        if ($isConvertedByPosition) {
+            throw new \RuntimeException(sprintf(
+                'DBSmartEnum: %s.%s cannot change from "%s" to %s, because the database would convert it by ENUM '
+                . 'member position instead of by value and change what is stored. Convert the column through a text '
+                . 'column first, as the module README describes.',
+                $table,
+                $name,
+                $currentSpec,
+                strtoupper($this->getColumnType())
+            ));
+        }
     }
 
     /**

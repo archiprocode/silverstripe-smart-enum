@@ -4,6 +4,7 @@ namespace ArchiPro\Silverstripe\SmartEnum\Tests;
 
 use ArchiPro\Silverstripe\SmartEnum\DBSmartEnum;
 use ArchiPro\Silverstripe\SmartEnum\Tests\Fixtures\IntEnumItem;
+use ArchiPro\Silverstripe\SmartEnum\Tests\Fixtures\TestColor;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\ORM\Connect\MySQLDatabase;
@@ -18,6 +19,8 @@ use SilverStripe\ORM\DB;
 class IntEnumSchemaTest extends SapphireTest
 {
     private const TABLE = 'IntEnumSchemaTest';
+
+    private const OTHER_TABLE = 'IntEnumSchemaTestOther';
 
     /**
      * Test classes live under tests/php and are not in the Silverstripe class manifest.
@@ -47,7 +50,11 @@ class IntEnumSchemaTest extends SapphireTest
 
     protected function tearDown(): void
     {
-        DB::query(sprintf('DROP TABLE IF EXISTS "%s"', IntEnumSchemaTest::TABLE));
+        DB::query(sprintf(
+            'DROP TABLE IF EXISTS "%s", "%s"',
+            IntEnumSchemaTest::TABLE,
+            IntEnumSchemaTest::OTHER_TABLE
+        ));
         parent::tearDown();
     }
 
@@ -127,6 +134,85 @@ class IntEnumSchemaTest extends SapphireTest
     }
 
     /**
+     * MySQL converts ENUM to INT by member position, which would turn 0, 1 and 3 into 1, 2 and 3.
+     */
+    public function testBuildStopsBeforeConvertingAnEnumColumnToInt(): void
+    {
+        $this->createTable("enum('0','1','3')", "'0'", "'1'", "'3'", 'NULL');
+
+        $message = $this->buildError(IntEnumItem::FIELDS['LevelInt']);
+
+        $this->assertStringContainsString(IntEnumSchemaTest::TABLE . '.Value cannot change from "enum(', $message);
+        $this->assertStringContainsString('to INT', $message);
+        $this->assertStringContainsString('through a text column first', $message);
+        $this->assertStringStartsWith("enum('0','1','3')", $this->columnType());
+        $this->assertSame(['0', '1', '3', null], $this->storedValues());
+        $this->assertFalse(
+            DB::get_schema()->hasTable(IntEnumSchemaTest::OTHER_TABLE),
+            'No other change in the same build is applied'
+        );
+    }
+
+    /**
+     * MariaDB converts INT to ENUM by member position. MySQL does it by value, so the build may go ahead there.
+     */
+    public function testIntColumnOnlyMovesToEnumWhereValuesSurvive(): void
+    {
+        $this->createTable('int(11)', '0', '1', '3', 'NULL');
+
+        $message = $this->buildError(IntEnumItem::FIELDS['LevelEnum']);
+
+        if (str_contains(DB::get_conn()->getVersion(), 'MariaDB')) {
+            $this->assertStringContainsString('.Value cannot change from "int(11)" to ENUM', $message);
+            $this->assertStringStartsWith('int', $this->columnType());
+        } else {
+            $this->assertSame('', $message);
+            $this->assertStringStartsWith('enum(', $this->columnType());
+        }
+        $this->assertSame(['0', '1', '3', null], $this->storedValues());
+    }
+
+    public function testIntColumnMovesToEnumThroughText(): void
+    {
+        $this->createTable('int(11)', '0', '1', '3', 'NULL');
+
+        DB::query(sprintf('ALTER TABLE "%s" MODIFY "Value" varchar(50) NULL', IntEnumSchemaTest::TABLE));
+        $this->build(IntEnumItem::FIELDS['LevelEnum']);
+
+        $this->assertStringStartsWith('enum(', $this->columnType());
+        $this->assertSame(['0', '1', '3', null], $this->storedValues());
+    }
+
+    /**
+     * The route the README gives for moving an ENUM column to INT.
+     */
+    public function testEnumColumnMovesToIntThroughText(): void
+    {
+        $this->createTable("enum('0','1','3','')", "'0'", "'1'", "'3'", 'NULL', "''");
+        $table = IntEnumSchemaTest::TABLE;
+
+        DB::query(sprintf('ALTER TABLE "%s" MODIFY "Value" varchar(50) NULL', $table));
+        DB::query(sprintf('UPDATE "%s" SET "Value" = NULL WHERE "Value" = \'\'', $table));
+        $this->build(IntEnumItem::FIELDS['LevelInt']);
+
+        $this->assertMatchesRegularExpression('/^int(\(11\))?$/', $this->columnType());
+        $this->assertSame(['0', '1', '3', null, null], $this->storedValues());
+    }
+
+    public function testStringBackedEnumColumnStillMovesToVarchar(): void
+    {
+        $this->createTable("enum('red','blue')", "'blue'", 'NULL');
+
+        $this->build(sprintf(
+            'SmartEnum("%s", null, array("use_native_db_enum" => false))',
+            addslashes(TestColor::class)
+        ));
+
+        $this->assertStringStartsWith('varchar(50)', $this->columnType());
+        $this->assertSame(['blue', null], $this->storedValues());
+    }
+
+    /**
      * Runs a schema build for one column.
      *
      * @return bool Whether the build had anything to change
@@ -145,6 +231,29 @@ class IntEnumSchemaTest extends SapphireTest
         });
 
         return $changed;
+    }
+
+    /**
+     * Runs a schema build that also wants a second table, and returns the error that stopped it.
+     */
+    private function buildError(string $fieldSpec): string
+    {
+        // Each dev/build is a new process, which reads the stored values again.
+        DataObject::reset();
+
+        $schema = DB::get_schema();
+        $schema->quiet();
+
+        try {
+            $schema->schemaUpdate(function () use ($fieldSpec) {
+                DB::require_table(IntEnumSchemaTest::OTHER_TABLE, ['Value' => $fieldSpec]);
+                DB::require_table(IntEnumSchemaTest::TABLE, ['Value' => $fieldSpec]);
+            });
+        } catch (\RuntimeException $exception) {
+            return $exception->getMessage();
+        }
+
+        return '';
     }
 
     private function createTable(string $columnDefinition, string ...$sqlValues): void
