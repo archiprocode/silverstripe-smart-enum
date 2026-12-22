@@ -8,7 +8,6 @@ use ArchiPro\Silverstripe\SmartEnum\Tests\Fixtures\TestColor;
 use ArchiPro\Silverstripe\SmartEnum\Tests\Fixtures\TestPriority;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Dev\SapphireTest;
-use SilverStripe\ORM\DataObject;
 
 /**
  * @internal
@@ -31,18 +30,25 @@ class SmartEnumEnumClassFieldSpecTest extends SapphireTest
 
     protected $usesDatabase = true;
 
-    protected function setUp(): void
+    /**
+     * SapphireTest builds the tables for $extra_dataobjects here, before any setUp(), so the locator has to be
+     * installed first for the enum class names in `$db` to resolve.
+     */
+    public static function setUpBeforeClass(): void
     {
-        parent::setUp();
+        static::start();
         Injector::nest();
         SmartEnumServiceConfigurationLocator::install();
-        DataObject::getSchema()->reset();
+        parent::setUpBeforeClass();
     }
 
-    protected function tearDown(): void
+    public static function tearDownAfterClass(): void
     {
-        Injector::unnest();
-        parent::tearDown();
+        try {
+            parent::tearDownAfterClass();
+        } finally {
+            Injector::unnest();
+        }
     }
 
     public function testFixtureDefaultsFromExplicitSpec(): void
